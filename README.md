@@ -32,7 +32,7 @@ The bridge gets data two ways and uses whichever works:
    Gives the most accurate gauges (indicated altitude, baro setting, heading bug).
 2. **X-Plane Data Output** - in X-Plane **Settings → Data Output**, tick the
    **Network via UDP** column for rows **3, 4, 17, 18 and 20**, and set the destination to the
-   Windows PC's IP, port **49001**. The bridge listens on 49001-49005.
+   Windows PC's IP, port **49001**. The bridge listens on 49000-49005.
 
 Give the Steam Machine a fixed IP (DHCP reservation on your router).
 

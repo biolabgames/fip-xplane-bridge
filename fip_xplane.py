@@ -668,8 +668,8 @@ def main():
     ap = argparse.ArgumentParser(description="X-Plane -> Saitek FIP bridge over UDP")
     ap.add_argument("--xplane", help="IP address of the computer running X-Plane")
     ap.add_argument("--port", type=int, default=49000, help="X-Plane UDP port (default 49000)")
-    ap.add_argument("--listen", default="49001-49005",
-                    help="UDP ports to listen on for X-Plane Data Output (e.g. 49001 or 49001-49005; "
+    ap.add_argument("--listen", default="49000-49005",
+                    help="UDP ports to listen on for X-Plane Data Output (e.g. 49001 or 49000-49005; "
                          "'none' to turn off)")
     ap.add_argument("--fps", type=float, default=20, help="screen updates per second")
     ap.add_argument("--dll", help="path to DirectOutput.dll (found automatically if omitted)")
