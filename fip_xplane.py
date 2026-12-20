@@ -44,19 +44,48 @@ DATAREFS = {
 KEYS = list(DATAREFS)
 
 
-class XPlaneLink:
-    """Subscribes to datarefs with RREF and keeps the latest values."""
+# X-Plane "Data Output" rows (Settings -> Data Output, "Network via UDP" column).
+# row number -> list of (value position in the row, our key)
+DATA_ROWS = {
+    3:  [(0, "ias")],                          # Speeds: Vind kias
+    4:  [(2, "vsi")],                          # Mach, VVI, g-load: VVI fpm
+    17: [(0, "pitch"), (1, "roll"), (3, "hdg")],  # Pitch, roll & headings (mag)
+    18: [(1, "slip")],                         # AoA, side-slip & paths: beta
+    20: [(2, "alt")],                          # Lat, lon & altitude: alt ft MSL
+}
 
-    def __init__(self, host, port=49000, freq=30):
+
+class XPlaneLink:
+    """Gets values from X-Plane two ways, whichever works:
+    1. RREF: we ask X-Plane (port 49000) and it answers us.
+    2. DATA: X-Plane's "Data Output" pushes rows to this PC's IP and port.
+    """
+
+    def __init__(self, host, port=49000, freq=30, listen_ports=(), verbose=False):
         self.addr = (host, port)
         self.freq = freq
+        self.verbose = verbose
         self.values = {k: 0.0 for k in KEYS}
         self.values["baro"] = 29.92
         self.last_rx = 0.0
+        self.last_rref = 0.0
+        self.counts = {"RREF": 0, "DATA": 0, "other": 0}
+        self.senders = set()
+        self._prev_hdg = None
         self.lock = threading.Lock()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", 0))
         self.sock.settimeout(0.5)
+        self.listen_socks = []
+        for lp in listen_ports:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.bind(("0.0.0.0", lp))
+            except OSError as e:
+                print(f"Can't listen on UDP {lp} ({e}) - skipping", flush=True)
+                continue
+            s.settimeout(0.5)
+            self.listen_socks.append((lp, s))
         self.running = True
 
     def _subscribe(self, freq):
@@ -65,12 +94,18 @@ class XPlaneLink:
             msg = b"RREF\x00" + struct.pack("<ii400s", freq, i, ref)
             try:
                 self.sock.sendto(msg, self.addr)
-            except OSError:
-                pass
+            except OSError as e:
+                if self.verbose:
+                    print("RREF send failed:", e, flush=True)
 
     def start(self):
-        threading.Thread(target=self._rx_loop, daemon=True).start()
+        threading.Thread(target=self._rx_loop, args=(self.sock, 0), daemon=True).start()
+        for lp, s in self.listen_socks:
+            threading.Thread(target=self._rx_loop, args=(s, lp), daemon=True).start()
         threading.Thread(target=self._sub_loop, daemon=True).start()
+        if self.listen_socks:
+            ports = ", ".join(str(lp) for lp, _ in self.listen_socks)
+            print(f"Also listening for X-Plane Data Output on UDP {ports}", flush=True)
 
     def _sub_loop(self):
         # Re-subscribe regularly so a restarted X-Plane picks us up again.
@@ -78,26 +113,65 @@ class XPlaneLink:
             self._subscribe(self.freq)
             time.sleep(5)
 
-    def _rx_loop(self):
+    def _rx_loop(self, sock, lport):
         while self.running:
             try:
-                data, _ = self.sock.recvfrom(4096)
+                data, src = sock.recvfrom(8192)
             except (socket.timeout, OSError):
                 continue
-            if not data.startswith(b"RREF"):
-                continue
-            payload = data[5:]
             with self.lock:
-                for off in range(0, len(payload) - 7, 8):
-                    idx, val = struct.unpack_from("<if", payload, off)
-                    if 0 <= idx < len(KEYS) and math.isfinite(val):
-                        self.values[KEYS[idx]] = val
-                self.last_rx = time.time()
+                if src[0] not in self.senders:
+                    self.senders.add(src[0])
+                    print(f"Packets arriving from {src[0]} (port {lport or 'reply'})", flush=True)
+            if data.startswith(b"RREF"):
+                self._handle_rref(data[5:])
+            elif data.startswith(b"DATA"):
+                self._handle_data(data[5:])
+            else:
+                with self.lock:
+                    self.counts["other"] += 1
+
+    def _handle_rref(self, payload):
+        with self.lock:
+            for off in range(0, len(payload) - 7, 8):
+                idx, val = struct.unpack_from("<if", payload, off)
+                if 0 <= idx < len(KEYS) and math.isfinite(val):
+                    self.values[KEYS[idx]] = val
+            now = time.time()
+            self.last_rx = self.last_rref = now
+            self.counts["RREF"] += 1
+
+    def _handle_data(self, payload):
+        now = time.time()
+        got = {}
+        for off in range(0, len(payload) - 35, 36):
+            row = struct.unpack_from("<i8f", payload, off)
+            for pos, key in DATA_ROWS.get(row[0], []):
+                val = row[1 + pos]
+                if math.isfinite(val) and val > -998:   # -999 = unused slot
+                    got[key] = val
+        with self.lock:
+            self.counts["DATA"] += 1
+            if now - self.last_rref < 2:
+                return            # RREF is working and is more accurate; ignore DATA
+            if "hdg" in got:
+                # X-Plane's data output has no turn-rate row, so work it out from heading
+                if self._prev_hdg is not None:
+                    dt = now - self._prev_hdg[1]
+                    if dt > 0.01:
+                        dh = (got["hdg"] - self._prev_hdg[0] + 540) % 360 - 180
+                        rate = dh / dt
+                        self.values["turn"] = 0.8 * self.values["turn"] + 0.2 * rate
+                self._prev_hdg = (got["hdg"], now)
+            self.values.update(got)
+            if got:
+                self.last_rx = now
 
     def snapshot(self):
         with self.lock:
             v = dict(self.values)
             v["_age"] = time.time() - self.last_rx if self.last_rx else 1e9
+            v["_counts"] = dict(self.counts)
         return v
 
     def stop(self):
@@ -576,10 +650,27 @@ def preview(outdir):
         print("wrote", p)
 
 
+def parse_ports(spec):
+    if not spec or spec.lower() == "none":
+        return []
+    ports = []
+    for part in spec.split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-", 1)
+            ports += list(range(int(a), int(b) + 1))
+        elif part:
+            ports.append(int(part))
+    return ports
+
+
 def main():
     ap = argparse.ArgumentParser(description="X-Plane -> Saitek FIP bridge over UDP")
     ap.add_argument("--xplane", help="IP address of the computer running X-Plane")
     ap.add_argument("--port", type=int, default=49000, help="X-Plane UDP port (default 49000)")
+    ap.add_argument("--listen", default="49001-49005",
+                    help="UDP ports to listen on for X-Plane Data Output (e.g. 49001 or 49001-49005; "
+                         "'none' to turn off)")
     ap.add_argument("--fps", type=float, default=20, help="screen updates per second")
     ap.add_argument("--dll", help="path to DirectOutput.dll (found automatically if omitted)")
     ap.add_argument("--old-addpage", action="store_true",
@@ -603,7 +694,7 @@ def main():
                  "or pass --dll \"C:\\path\\to\\DirectOutput.dll\".")
     print("Using", dll)
 
-    link = XPlaneLink(a.xplane, a.port)
+    link = XPlaneLink(a.xplane, a.port, listen_ports=parse_ports(a.listen), verbose=a.verbose)
     link.start()
     fip = FIPManager(dll, old_addpage=a.old_addpage, flip=not a.no_flip, verbose=a.verbose)
     fip.start()
@@ -612,6 +703,7 @@ def main():
     period = 1.0 / max(1.0, a.fps)
     host = f"{a.xplane}:{a.port}"
     was_live = False
+    last_status = time.time()
     try:
         while True:
             t0 = time.time()
@@ -620,6 +712,11 @@ def main():
             if live != was_live:
                 print("X-Plane data: " + ("receiving" if live else "waiting..."), flush=True)
                 was_live = live
+            if time.time() - last_status > 10:
+                c = v["_counts"]
+                print(f"Packets so far - RREF replies: {c['RREF']}, Data Output: {c['DATA']}, "
+                      f"other: {c['other']}", flush=True)
+                last_status = time.time()
             fip.push(v, host)
             time.sleep(max(0.0, period - (time.time() - t0)))
     except KeyboardInterrupt:

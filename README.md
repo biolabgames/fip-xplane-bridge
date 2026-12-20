@@ -26,15 +26,32 @@ from X-Plane 11/12 running on another computer (e.g. a Steam Machine / Linux), o
 
 ## Setup (Steam Machine / X-Plane)
 
-- Nothing to install. X-Plane listens for UDP requests on port 49000 by default.
-- If no data arrives, check X-Plane **Settings → Network**: the UDP port should be 49000 and
-  incoming network connections must be allowed.
-- Give the Steam Machine a fixed IP (DHCP reservation on your router).
+The bridge gets data two ways and uses whichever works:
+
+1. **Asking X-Plane (RREF)** - nothing to set up. X-Plane answers on UDP port 49000.
+   Gives the most accurate gauges (indicated altitude, baro setting, heading bug).
+2. **X-Plane Data Output** - in X-Plane **Settings → Data Output**, tick the
+   **Network via UDP** column for rows **3, 4, 17, 18 and 20**, and set the destination to the
+   Windows PC's IP, port **49001**. The bridge listens on 49001-49005.
+
+Give the Steam Machine a fixed IP (DHCP reservation on your router).
+
+### Windows Firewall
+
+Run this once in an **administrator** Command Prompt so X-Plane's packets get in:
+
+```
+netsh advfirewall firewall add rule name="FIP X-Plane bridge" dir=in action=allow protocol=UDP localport=49000-49005
+```
+
+If you clicked "Cancel" on the firewall prompt the first time Python ran, Windows made a
+*block* rule for Python. Open "Windows Defender Firewall with Advanced Security" →
+Inbound Rules, find the **Python** rules with a red block icon, and delete them.
 
 ## Options
 
 ```
-py fip_xplane.py --xplane 192.168.1.60 [--port 49000] [--fps 20]
+py fip_xplane.py --xplane 192.168.1.60 [--port 49000] [--listen 49001-49005] [--fps 20]
                  [--dll "C:\path\DirectOutput.dll"] [--old-addpage] [--no-flip] [--verbose]
 py fip_xplane.py --preview      # save sample gauge PNGs to .\preview and exit
 ```
@@ -48,7 +65,7 @@ py fip_xplane.py --preview      # save sample gauge PNGs to .\preview and exit
 | "AddPage failed", or crash right after "FIP connected" | Your driver uses the older SDK call: run with `--old-addpage`. |
 | Picture upside down | Add `--no-flip`. |
 | Soft keys do nothing | Run with `--verbose`, press S1-S6 and note the `buttons=0x...` values; the program expects 0x20, 0x40, 0x80, 0x100, 0x200, 0x400 (edit `SOFT_KEYS` in the script if yours differ). |
-| "NO DATA FROM X-PLANE" | Check the IP, that X-Plane is in a flight, network settings above, and that a firewall isn't blocking UDP 49000 on the Steam Machine. |
+| "NO DATA FROM X-PLANE" | Watch the console: every 10 s it prints how many packets arrived, and it names each computer packets come from. **0 everywhere** → Windows Firewall (see above) or wrong IP. **Data Output > 0 but still no data** → tick rows 3, 4, 17, 18, 20. |
 | Turn coordinator ball moves the wrong way | Set `SLIP_SIGN = -1.0` in the script. |
 | Python says the DLL is "not a valid Win32 application" | Use 64-bit Python (the driver installs a 64-bit DLL). |
 
