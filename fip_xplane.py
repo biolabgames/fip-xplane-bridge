@@ -61,7 +61,7 @@ class XPlaneLink:
     2. DATA: X-Plane's "Data Output" pushes rows to this PC's IP and port.
     """
 
-    def __init__(self, host, port=49000, freq=30, listen_ports=(), verbose=False):
+    def __init__(self, host, port=49000, freq=60, listen_ports=(), verbose=False):
         self.addr = (host, port)
         self.freq = freq
         self.verbose = verbose
@@ -267,24 +267,25 @@ def draw_asi(v):
 # --- attitude
 def draw_attitude(v):
     px = 4.0  # pixels per degree of pitch
-    big = Image.new("RGB", (800, 800), SKY)
+    S, C = 420, 210  # canvas just bigger than the screen's diagonal, so rotation leaves no gaps
+    big = Image.new("RGB", (S, S), SKY)
     bd = ImageDraw.Draw(big)
-    hy = 400 + v["pitch"] * px
-    bd.rectangle((0, hy, 800, 800), fill=GROUND)
-    bd.line((0, hy, 800, hy), fill=WHITE, width=3)
+    hy = C + v["pitch"] * px
+    bd.rectangle((0, hy, S, S), fill=GROUND)
+    bd.line((0, hy, S, hy), fill=WHITE, width=3)
     for p in range(-30, 31, 5):
         if p == 0:
             continue
         y = hy - p * px
         half = 40 if p % 10 == 0 else 20
-        bd.line((400 - half, y, 400 + half, y), fill=WHITE, width=2)
+        bd.line((C - half, y, C + half, y), fill=WHITE, width=2)
         if p % 10 == 0:
-            bd.text((400 + half + 14, y), str(abs(p)), font=F_SMALL, fill=WHITE, anchor="mm")
-            bd.text((400 - half - 14, y), str(abs(p)), font=F_SMALL, fill=WHITE, anchor="mm")
+            bd.text((C + half + 14, y), str(abs(p)), font=F_SMALL, fill=WHITE, anchor="mm")
+            bd.text((C - half - 14, y), str(abs(p)), font=F_SMALL, fill=WHITE, anchor="mm")
     # roll pointer on the moving card
-    bd.polygon([(400, 400 - R + 22), (392, 400 - R + 36), (408, 400 - R + 36)], fill=ORANGE)
-    big = big.rotate(v["roll"], resample=Image.BILINEAR, center=(400, 400))
-    img = big.crop((400 - CX, 400 - CY, 400 - CX + W, 400 - CY + H))
+    bd.polygon([(C, C - R + 22), (C - 8, C - R + 36), (C + 8, C - R + 36)], fill=ORANGE)
+    big = big.rotate(v["roll"], resample=Image.BILINEAR, center=(C, C))
+    img = big.crop((C - CX, C - CY, C - CX + W, C - CY + H))
 
     mask = Image.new("L", (W, H), 0)
     ImageDraw.Draw(mask).ellipse((CX - R, CY - R, CX + R, CY + R), fill=255)
@@ -616,6 +617,8 @@ class FIPManager:
                 self._leds(h, i)
 
     def push(self, values, host):
+        self.frames = getattr(self, "frames", 0)
+        self.push_ms = getattr(self, "push_ms", 0.0)
         with self.lock:
             items = [(h, dict(s)) for h, s in self.devices.items()]
         for h, s in items:
@@ -626,7 +629,10 @@ class FIPManager:
             if buf == s["last"]:
                 continue
             cbuf = self.ct.create_string_buffer(buf, len(buf))
+            t0 = time.perf_counter()
             hr = self.f_setimg(h, 0, 0, len(buf), cbuf)
+            self.push_ms += (time.perf_counter() - t0) * 1000
+            self.frames += 1
             if hr < 0:
                 self.log(f"SetImage failed 0x{hr & 0xFFFFFFFF:08X}")
             with self.lock:
@@ -671,7 +677,7 @@ def main():
     ap.add_argument("--listen", default="49000-49005",
                     help="UDP ports to listen on for X-Plane Data Output (e.g. 49001 or 49000-49005; "
                          "'none' to turn off)")
-    ap.add_argument("--fps", type=float, default=20, help="screen updates per second")
+    ap.add_argument("--fps", type=float, default=40, help="max screen updates per second (default 40)")
     ap.add_argument("--dll", help="path to DirectOutput.dll (found automatically if omitted)")
     ap.add_argument("--old-addpage", action="store_true",
                     help="use the older Saitek DirectOutput AddPage call")
@@ -704,6 +710,7 @@ def main():
     host = f"{a.xplane}:{a.port}"
     was_live = False
     last_status = time.time()
+    prev = {"RREF": 0, "DATA": 0, "frames": 0, "pms": 0.0}
     try:
         while True:
             t0 = time.time()
@@ -712,11 +719,19 @@ def main():
             if live != was_live:
                 print("X-Plane data: " + ("receiving" if live else "waiting..."), flush=True)
                 was_live = live
-            if time.time() - last_status > 10:
+            now = time.time()
+            if now - last_status > 10:
                 c = v["_counts"]
-                print(f"Packets so far - RREF replies: {c['RREF']}, Data Output: {c['DATA']}, "
-                      f"other: {c['other']}", flush=True)
-                last_status = time.time()
+                dt = now - last_status
+                frames = getattr(fip, "frames", 0)
+                pms = getattr(fip, "push_ms", 0.0)
+                print(f"Per second - RREF: {(c['RREF'] - prev['RREF']) / dt:.0f}, "
+                      f"Data Output: {(c['DATA'] - prev['DATA']) / dt:.0f}, "
+                      f"FIP frames: {(frames - prev['frames']) / dt:.0f}"
+                      + (f" ({(pms - prev['pms']) / max(1, frames - prev['frames']):.0f} ms each)"
+                         if frames > prev['frames'] else ""), flush=True)
+                prev = {"RREF": c["RREF"], "DATA": c["DATA"], "frames": frames, "pms": pms}
+                last_status = now
             fip.push(v, host)
             time.sleep(max(0.0, period - (time.time() - t0)))
     except KeyboardInterrupt:

@@ -56,6 +56,18 @@ py fip_xplane.py --xplane 192.168.1.60 [--port 49000] [--listen 49001-49005] [--
 py fip_xplane.py --preview      # save sample gauge PNGs to .\preview and exit
 ```
 
+## Smoothness
+
+Every 10 seconds the console prints rates per second, e.g.
+`Per second - RREF: 60, Data Output: 0, FIP frames: 38 (6 ms each)`.
+
+- **RREF or Data Output is low (under ~30)** - X-Plane is the limit. For Data Output, raise
+  the **UDP rate** at the top of X-Plane's Data Output screen (e.g. 60/sec). RREF is capped by
+  X-Plane's own frame rate.
+- **FIP frames is low but data is high** - the PC or USB is the limit. A high "ms each" means the
+  FIP's USB link is slow: plug it straight into the PC, not a hub.
+- `--fps` sets the maximum screen rate (default 40).
+
 ## Troubleshooting
 
 | Problem | Fix |
